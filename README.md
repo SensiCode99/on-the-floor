@@ -1,3 +1,7 @@
+![On The Floor](assets/banner.svg)
+
+**▶ [Play free](https://games.sensicode99.com/on-the-floor/)** · 📱 Mobile ready · [All SensiCode99 games](https://games.sensicode99.com)
+
 # On The Floor 🍽️
 
 **Dinner rush. Five tables. One server: you.** Dishes land on the pass with a table number — run them to the right table, then bus the mess before the next seating. Fast, happy tables tip big.
