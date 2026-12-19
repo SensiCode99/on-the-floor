@@ -74,6 +74,7 @@
     -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
   }
   .hint { text-align: center; color: #5f7089; font-size: 12.5px; margin-top: 10px; line-height: 1.6; }
+  .hint kbd { background: #131a28; border: 1px solid #26334d; border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; font-family: inherit; font-size: 11.5px; color: #e8edf5; }
   footer { margin-top: 12px; color: #5f7089; font-size: 12.5px; text-align: center; }
   footer a { color: #9fb0c7; }
 </style>
@@ -87,7 +88,8 @@
 <div id="wrap">
   <canvas id="game" width="960" height="540" aria-label="On The Floor waitering game"></canvas>
   <p class="hint">Tap a dish on the pass to pick it up · tap its table to deliver · tap a dirty table to bus it.<br>
-  You can only carry one dish at a time — just like the real floor.</p>
+  One dish at a time, and tips shrink as the patience bar drains — fast tables pay best. Three walk-outs end the shift.<br>
+  <kbd>P</kbd>/<kbd>Esc</kbd> or the ⏸ button pauses · <kbd>Space</kbd> starts the shift · <kbd>M</kbd> mutes.</p>
 </div>
 
 <footer>
@@ -1046,11 +1048,12 @@
     ctx.font = '600 16.5px system-ui, sans-serif'; ctx.fillStyle = '#e8edf5';
     ctx.fillText('Dinner rush. Five tables. One server: you.', W / 2, 190);
     ctx.font = '400 15px system-ui, sans-serif'; ctx.fillStyle = '#9fb0c7';
-    ctx.fillText('Dishes land on the pass with a table number — tap to pick one up,', W / 2, 226);
-    ctx.fillText('tap the matching table to deliver. One dish at a time.', W / 2, 250);
-    ctx.fillText('Full tables pay and leave a mess: tap to bus before the next seating.', W / 2, 274);
-    ctx.fillText('Fast, happy tables tip big. Three walk-outs end your shift.', W / 2, 298);
-    menuBtn = drawButton(W / 2 - 110, 330, 220, 54, 'START SHIFT', '#7c5cff');
+    ctx.fillText('Dishes land on the pass with a table number — tap to pick one up,', W / 2, 220);
+    ctx.fillText('tap the matching table to deliver. One dish at a time.', W / 2, 244);
+    ctx.fillText('Watch the patience bar: the longer a table waits, the smaller the tip.', W / 2, 268);
+    ctx.fillText('Full tables pay and leave a mess: tap to bus before the next seating.', W / 2, 292);
+    ctx.fillText('Three walk-outs end your shift. P or the ⏸ button pauses the floor.', W / 2, 316);
+    menuBtn = drawButton(W / 2 - 110, 338, 220, 54, 'START SHIFT', '#7c5cff');
     var all = loadStats(), s = all[GAME_ID];
     if (s && s.best > 0) {
       ctx.fillStyle = '#ffd94d'; ctx.font = '700 14.5px system-ui, sans-serif';
