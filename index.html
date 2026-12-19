@@ -635,6 +635,8 @@
 
     return {
       start: function () { try { startMusic(); } catch (e) {} },
+      pause: function () { try { stopMusic(); } catch (e) {} },
+      resume: function () { try { startMusic(); } catch (e) {} },
       gameOver: function () { try { sGameOver(); } catch (e) {} },
       pickUp: function () { try { sPickUp(); } catch (e) {} },
       deliver: function () { try { sDeliver(); } catch (e) {} },
@@ -663,6 +665,8 @@
   var playSeconds = 0, statTick = 0;
   var endStats = null;
   var pointer = { x: -1, y: -1 };
+  var paused = false;
+  var pauseBtn = null, resumeBtn = null;
 
   function resetTables() {
     tables = TABLE_POS.map(function (p, i) {
@@ -674,6 +678,7 @@
 
   function startGame() {
     state = 'playing';
+    paused = false;
     earnings = 0; tablesServed = 0; dishesDelivered = 0; hearts = 3;
     elapsed = 0; seatT = 0.8; hand = null; pass = []; cooking = []; floaters = [];
     playSeconds = 0; statTick = 0; endStats = null;
@@ -691,6 +696,21 @@
     trkGameOver(earnings, '$' + earnings + ' earned');
     AU.gameOver();
   }
+
+  /* ============================== pause ============================== */
+  function setPaused(p) {
+    if (state !== 'playing') { paused = false; return; }
+    if (p === paused) return;
+    paused = p;
+    if (paused) AU.pause(); else AU.resume();
+  }
+  function togglePause() { setPaused(!paused); }
+  // the floor waits for nobody — but it waits for the server:
+  // losing the window (alt-tab, phone call, notification) freezes the shift
+  window.addEventListener('blur', function () { setPaused(true); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) setPaused(true);
+  });
   function addFloater(x, y, text, color) {
     floaters.push({ x: x, y: y, text: text, color: color || '#ffd94d', t: 0, life: 1.15 });
   }
@@ -904,7 +924,29 @@
     var hs = '';
     for (var i = 0; i < 3; i++) hs += i < hearts ? '❤️' : '🖤';
     ctx.font = '17px system-ui, sans-serif'; ctx.fillText(hs, W - 16, 24);
+    // pause button (top-right, under the hearts)
+    pauseBtn = { x: W - 58, y: 40, w: 42, h: 30 };
+    ctx.fillStyle = 'rgba(19,26,40,.9)'; ctx.strokeStyle = '#26334d'; ctx.lineWidth = 1;
+    rr(pauseBtn.x, pauseBtn.y, pauseBtn.w, pauseBtn.h, 8); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#e8edf5'; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('⏸', pauseBtn.x + pauseBtn.w / 2, pauseBtn.y + pauseBtn.h / 2 + 1);
     ctx.textAlign = 'center';
+  }
+  function drawPause() {
+    ctx.fillStyle = 'rgba(7,10,18,.68)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '900 44px system-ui, sans-serif';
+    ctx.shadowColor = 'rgba(255,176,58,.8)'; ctx.shadowBlur = 16;
+    ctx.fillStyle = '#ffb03a';
+    ctx.fillText('⏸ PAUSED', W / 2, 196);
+    ctx.shadowBlur = 0;
+    ctx.font = '600 15.5px system-ui, sans-serif'; ctx.fillStyle = '#9fb0c7';
+    ctx.fillText('The floor is frozen — patience meters and all.', W / 2, 238);
+    ctx.font = '400 14.5px system-ui, sans-serif';
+    ctx.fillText('Tap a dish on the pass → tap its table to deliver → bus the mess when they leave.', W / 2, 264);
+    resumeBtn = drawButton(W / 2 - 110, 288, 220, 54, '▶ RESUME', '#7c5cff');
+    ctx.fillStyle = '#5f7089'; ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillText('or press P / Esc', W / 2, 368);
   }
   function drawFloaters() {
     ctx.textAlign = 'center'; ctx.font = '800 16.5px system-ui, sans-serif';
@@ -976,8 +1018,9 @@
   function frame(ts) {
     var dt = Math.min(0.05, (ts - lastTs) / 1000 || 0);
     lastTs = ts;
-    if (state === 'playing') update(dt);
+    if (state === 'playing' && !paused) update(dt);
     draw();
+    if (paused) drawPause();
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
@@ -991,6 +1034,8 @@
   }
   function inRect(x, y, r) { return r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
   function onTap(x, y) {
+    if (paused) { if (inRect(x, y, resumeBtn)) { AU.click(); setPaused(false); } return; }
+    if (state === 'playing' && inRect(x, y, pauseBtn)) { AU.click(); setPaused(true); return; }
     if (state === 'menu') { if (inRect(x, y, menuBtn)) { AU.click(); startGame(); } return; }
     if (state === 'over') { if (inRect(x, y, againBtn)) { AU.click(); startGame(); } return; }
     // pass slots
@@ -1010,6 +1055,9 @@
   canvas.addEventListener('pointermove', function (ev) { pointer = toGame(ev); });
   window.addEventListener('keydown', function (ev) {
     if (ev.code === 'Space') { ev.preventDefault(); if (state !== 'playing') startGame(); }
+    else if (ev.code === 'KeyP' || ev.code === 'Escape') {
+      if (state === 'playing') { ev.preventDefault(); togglePause(); }
+    }
   });
 
   /* ============================== test hooks ============================== */
@@ -1017,9 +1065,11 @@
     module.exports = {
       MENU: MENU,
       startGame: startGame, seatAt: seatAt, pickUp: pickUp, tapTable: tapTable, update: update,
+      togglePause: togglePause, setPaused: setPaused,
       state: function () {
         return { state: state, earnings: earnings, tablesServed: tablesServed, dishes: dishesDelivered,
-                 hearts: hearts, tables: tables, pass: pass.slice(), cooking: cooking.slice(), hand: hand, elapsed: elapsed };
+                 hearts: hearts, tables: tables, pass: pass.slice(), cooking: cooking.slice(), hand: hand, elapsed: elapsed,
+                 paused: paused };
       }
     };
   }
