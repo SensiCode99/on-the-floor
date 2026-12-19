@@ -654,6 +654,13 @@
   var W = 960, H = 540;
   var canvas = document.getElementById('game');
   var ctx = canvas.getContext('2d');
+  // crisper on retina / high-DPI phones: same 960×540 stage, more pixels
+  var DPR = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+  if (DPR > 1) {
+    canvas.width = W * DPR;
+    canvas.height = H * DPR;
+    ctx.scale(DPR, DPR);
+  }
 
   /* ============================== state ============================== */
   var state = 'menu'; // menu | playing | over
