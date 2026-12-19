@@ -74,6 +74,7 @@
     -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
   }
   .hint { text-align: center; color: #5f7089; font-size: 12.5px; margin-top: 10px; line-height: 1.6; }
+  .hint kbd { background: #131a28; border: 1px solid #26334d; border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; font-family: inherit; font-size: 11.5px; color: #e8edf5; }
   footer { margin-top: 12px; color: #5f7089; font-size: 12.5px; text-align: center; }
   footer a { color: #9fb0c7; }
 </style>
@@ -87,7 +88,8 @@
 <div id="wrap">
   <canvas id="game" width="960" height="540" aria-label="On The Floor waitering game"></canvas>
   <p class="hint">Tap a dish on the pass to pick it up · tap its table to deliver · tap a dirty table to bus it.<br>
-  You can only carry one dish at a time — just like the real floor.</p>
+  One dish at a time, and tips shrink as the patience bar drains — fast tables pay best. Three walk-outs end the shift.<br>
+  <kbd>P</kbd>/<kbd>Esc</kbd> or the ⏸ button pauses · <kbd>Space</kbd> starts the shift · <kbd>M</kbd> mutes.</p>
 </div>
 
 <footer>
@@ -635,6 +637,8 @@
 
     return {
       start: function () { try { startMusic(); } catch (e) {} },
+      pause: function () { try { stopMusic(); } catch (e) {} },
+      resume: function () { try { startMusic(); } catch (e) {} },
       gameOver: function () { try { sGameOver(); } catch (e) {} },
       pickUp: function () { try { sPickUp(); } catch (e) {} },
       deliver: function () { try { sDeliver(); } catch (e) {} },
@@ -650,6 +654,13 @@
   var W = 960, H = 540;
   var canvas = document.getElementById('game');
   var ctx = canvas.getContext('2d');
+  // crisper on retina / high-DPI phones: same 960×540 stage, more pixels
+  var DPR = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+  if (DPR > 1) {
+    canvas.width = W * DPR;
+    canvas.height = H * DPR;
+    ctx.scale(DPR, DPR);
+  }
 
   /* ============================== state ============================== */
   var state = 'menu'; // menu | playing | over
@@ -660,22 +671,32 @@
   var earnings = 0, tablesServed = 0, dishesDelivered = 0, hearts = 3;
   var elapsed = 0, seatT = 1;
   var floaters = [];
+  var particles = []; // {x,y,vx,vy,t,life,size,color,grav}
+  var rings = [];     // {x,y,t,life,color} — expanding pulse rings
+  var shake = 0;      // screen-shake magnitude (px), decays in update
+  var flash = 0;      // full-screen flash alpha, decays in update
+  var flashColor = '255,255,255';
+  var fxBursts = 0;   // bursts fired this page load (sanity counter)
   var playSeconds = 0, statTick = 0;
   var endStats = null;
   var pointer = { x: -1, y: -1 };
+  var paused = false;
+  var pauseBtn = null, resumeBtn = null;
 
   function resetTables() {
     tables = TABLE_POS.map(function (p, i) {
       return { i: i, x: p.x, y: p.y, state: 'empty', face: '', order: [], delivered: 0,
-               patience: 0, maxPatience: 1, orderT: 0, eatT: 0 };
+               patience: 0, maxPatience: 1, orderT: 0, eatT: 0, warned: false };
     });
   }
   resetTables();
 
   function startGame() {
     state = 'playing';
+    paused = false;
     earnings = 0; tablesServed = 0; dishesDelivered = 0; hearts = 3;
     elapsed = 0; seatT = 0.8; hand = null; pass = []; cooking = []; floaters = [];
+    particles = []; rings = []; shake = 0; flash = 0;
     playSeconds = 0; statTick = 0; endStats = null;
     resetTables();
     saveStats(function (s) { s.plays += 1; s.lastPlayed = new Date().toISOString(); });
@@ -691,16 +712,62 @@
     trkGameOver(earnings, '$' + earnings + ' earned');
     AU.gameOver();
   }
+
+  /* ============================== pause ============================== */
+  function setPaused(p) {
+    if (state !== 'playing') { paused = false; return; }
+    if (p === paused) return;
+    paused = p;
+    if (paused) AU.pause(); else AU.resume();
+  }
+  function togglePause() { setPaused(!paused); }
+  // the floor waits for nobody — but it waits for the server:
+  // losing the window (alt-tab, phone call, notification) freezes the shift
+  window.addEventListener('blur', function () { setPaused(true); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) setPaused(true);
+  });
   function addFloater(x, y, text, color) {
     floaters.push({ x: x, y: y, text: text, color: color || '#ffd94d', t: 0, life: 1.15 });
   }
+
+  /* ============================== feedback ==============================
+     The juice layer: every event on the floor lands with a burst of
+     particles, the big ones shake the room or flash it. Tuned small —
+     a dining room, not a fireworks show. */
+  var GOLD = ['#ffd94d', '#ffb03a', '#fff3c4'];
+  var GREEN = ['#7ed492', '#ffd94d', '#e8edf5'];
+  var RED = ['#e05656', '#ff8a7a', '#ffd94d'];
+  var DUST = ['#9fb0c7', '#6ea8ff', '#e8edf5'];
+  function burst(x, y, n, colors, speed, life, size, grav) {
+    fxBursts += 1;
+    for (var i = 0; i < n; i++) {
+      var a = Math.random() * Math.PI * 2;
+      var v = speed * (0.35 + Math.random() * 0.85);
+      particles.push({
+        x: x, y: y,
+        vx: Math.cos(a) * v, vy: Math.sin(a) * v - speed * 0.25,
+        t: 0, life: life * (0.6 + Math.random() * 0.7),
+        size: size * (0.6 + Math.random() * 0.8),
+        color: colors[Math.floor(Math.random() * colors.length)],
+        grav: grav || 0
+      });
+    }
+    if (particles.length > 420) particles.splice(0, particles.length - 420);
+  }
+  function ring(x, y, color) {
+    rings.push({ x: x, y: y, t: 0, life: 0.45, color: color });
+    if (rings.length > 24) rings.shift();
+  }
+  function doShake(mag) { if (mag > shake) shake = mag; }
+  function doFlash(color, a) { if (a >= flash) { flash = a; flashColor = color; } }
   function seatAt(i) {
     var t = tables[i];
     if (!t || t.state !== 'empty') return false;
     t.state = 'ordering';
     t.face = FACES[Math.floor(Math.random() * FACES.length)];
     t.orderT = 2.2;
-    t.order = []; t.delivered = 0;
+    t.order = []; t.delivered = 0; t.warned = false;
     t.maxPatience = Math.max(17, 30 - elapsed * 0.06);
     t.patience = t.maxPatience;
     return true;
@@ -719,6 +786,7 @@
     if (hand || passIdx < 0 || passIdx >= pass.length) return false;
     hand = pass.splice(passIdx, 1)[0];
     AU.pickUp();
+    burst(130 + passIdx * 118 + 52, 503, 6, GOLD, 55, 0.4, 2.2, 0);
     return true;
   }
   function tapTable(i) {
@@ -732,12 +800,19 @@
         addFloater(t.x, t.y - 66, MENU[hand.key][1] + ' delivered!', '#7ed492');
         hand = null;
         AU.deliver();
+        burst(t.x, t.y - 8, 14, GREEN, 85, 0.5, 2.4, 60);
+        ring(t.x, t.y, '#7ed492');
         if (t.delivered >= t.order.length) {
           t.state = 'eating'; t.eatT = 5;
+          burst(t.x, t.y - 8, 12, GOLD, 100, 0.55, 2.4, 60);
+          doShake(2);
         }
       } else {
         addFloater(t.x, t.y - 66, 'Wrong table! 🚫', '#e05656');
         AU.wrong();
+        burst(t.x, t.y - 8, 10, RED, 80, 0.45, 2.4, 40);
+        doShake(5);
+        doFlash('224,86,86', 0.13);
         if (t.state === 'waiting' || t.state === 'ordering') t.patience = Math.max(1, t.patience - 1.2);
       }
       return;
@@ -746,6 +821,8 @@
       t.state = 'empty'; t.order = []; t.delivered = 0;
       addFloater(t.x, t.y - 66, 'Bussed! ✨', '#6ea8ff');
       AU.bus();
+      burst(t.x, t.y - 6, 12, DUST, 45, 0.6, 2.6, -18);
+      ring(t.x, t.y, '#6ea8ff');
     }
   }
   function payAndLeave(t) {
@@ -756,14 +833,27 @@
     tablesServed += 1;
     addFloater(t.x, t.y - 66, '+$' + (bill + tip) + ' (tip $' + tip + ')', '#7ed492');
     AU.pay(tip);
+    burst(t.x, t.y - 10, tip >= 8 ? 26 : 16, GOLD, 95, 0.6, 2.5, 130);
+    ring(t.x, t.y, '#ffd94d');
+    doFlash('255,217,77', tip >= 8 ? 0.10 : 0.06);
     t.state = 'dirty';
   }
   function update(dt) {
     elapsed += dt;
     floaters = floaters.filter(function (f) { f.t += dt; return f.t < f.life; });
+    particles = particles.filter(function (p) {
+      p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += p.grav * dt;
+      return p.t < p.life;
+    });
+    rings = rings.filter(function (r) { r.t += dt; return r.t < r.life; });
+    shake = Math.max(0, shake - dt * 24);
+    flash = Math.max(0, flash - dt * 1.7);
     // cooking -> pass
     cooking = cooking.filter(function (d) {
-      if (elapsed >= d.readyAt && pass.length < 5) { pass.push(d); return false; }
+      if (elapsed >= d.readyAt && pass.length < 5) {
+        burst(130 + pass.length * 118 + 52, 503, 5, GOLD, 40, 0.35, 2, 0); // order up!
+        pass.push(d); return false;
+      }
       return true;
     });
     // tables
@@ -773,11 +863,21 @@
         t.orderT -= dt;
         if (t.orderT <= 0) placeOrder(t);
       } else if (t.state === 'waiting') {
+        if (!t.warned && t.patience / t.maxPatience <= 0.25) {
+          // near-miss warning: this table is about to walk — one pulse, once
+          t.warned = true;
+          ring(t.x, t.y, '#e05656');
+          burst(t.x, t.y - 40, 6, RED, 45, 0.4, 2.2, 0);
+        }
         t.patience -= dt;
         if (t.patience <= 0) {
           hearts -= 1;
           addFloater(t.x, t.y - 66, 'Walked out! 💔', '#e05656');
           AU.walkOut();
+          burst(t.x, t.y - 8, 20, RED, 110, 0.6, 2.6, 60);
+          ring(t.x, t.y, '#e05656');
+          doShake(9);
+          doFlash('224,86,86', 0.2);
           // their food comes off the pass / out of the kitchen
           pass = pass.filter(function (d) { return d.tableId !== t.i; });
           cooking = cooking.filter(function (d) { return d.tableId !== t.i; });
@@ -904,7 +1004,29 @@
     var hs = '';
     for (var i = 0; i < 3; i++) hs += i < hearts ? '❤️' : '🖤';
     ctx.font = '17px system-ui, sans-serif'; ctx.fillText(hs, W - 16, 24);
+    // pause button (top-right, under the hearts)
+    pauseBtn = { x: W - 58, y: 40, w: 42, h: 30 };
+    ctx.fillStyle = 'rgba(19,26,40,.9)'; ctx.strokeStyle = '#26334d'; ctx.lineWidth = 1;
+    rr(pauseBtn.x, pauseBtn.y, pauseBtn.w, pauseBtn.h, 8); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#e8edf5'; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('⏸', pauseBtn.x + pauseBtn.w / 2, pauseBtn.y + pauseBtn.h / 2 + 1);
     ctx.textAlign = 'center';
+  }
+  function drawPause() {
+    ctx.fillStyle = 'rgba(7,10,18,.68)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '900 44px system-ui, sans-serif';
+    ctx.shadowColor = 'rgba(255,176,58,.8)'; ctx.shadowBlur = 16;
+    ctx.fillStyle = '#ffb03a';
+    ctx.fillText('⏸ PAUSED', W / 2, 196);
+    ctx.shadowBlur = 0;
+    ctx.font = '600 15.5px system-ui, sans-serif'; ctx.fillStyle = '#9fb0c7';
+    ctx.fillText('The floor is frozen — patience meters and all.', W / 2, 238);
+    ctx.font = '400 14.5px system-ui, sans-serif';
+    ctx.fillText('Tap a dish on the pass → tap its table to deliver → bus the mess when they leave.', W / 2, 264);
+    resumeBtn = drawButton(W / 2 - 110, 288, 220, 54, '▶ RESUME', '#7c5cff');
+    ctx.fillStyle = '#5f7089'; ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillText('or press P / Esc', W / 2, 368);
   }
   function drawFloaters() {
     ctx.textAlign = 'center'; ctx.font = '800 16.5px system-ui, sans-serif';
@@ -933,11 +1055,12 @@
     ctx.font = '600 16.5px system-ui, sans-serif'; ctx.fillStyle = '#e8edf5';
     ctx.fillText('Dinner rush. Five tables. One server: you.', W / 2, 190);
     ctx.font = '400 15px system-ui, sans-serif'; ctx.fillStyle = '#9fb0c7';
-    ctx.fillText('Dishes land on the pass with a table number — tap to pick one up,', W / 2, 226);
-    ctx.fillText('tap the matching table to deliver. One dish at a time.', W / 2, 250);
-    ctx.fillText('Full tables pay and leave a mess: tap to bus before the next seating.', W / 2, 274);
-    ctx.fillText('Fast, happy tables tip big. Three walk-outs end your shift.', W / 2, 298);
-    menuBtn = drawButton(W / 2 - 110, 330, 220, 54, 'START SHIFT', '#7c5cff');
+    ctx.fillText('Dishes land on the pass with a table number — tap to pick one up,', W / 2, 220);
+    ctx.fillText('tap the matching table to deliver. One dish at a time.', W / 2, 244);
+    ctx.fillText('Watch the patience bar: the longer a table waits, the smaller the tip.', W / 2, 268);
+    ctx.fillText('Full tables pay and leave a mess: tap to bus before the next seating.', W / 2, 292);
+    ctx.fillText('Three walk-outs end your shift. P or the ⏸ button pauses the floor.', W / 2, 316);
+    menuBtn = drawButton(W / 2 - 110, 338, 220, 54, 'START SHIFT', '#7c5cff');
     var all = loadStats(), s = all[GAME_ID];
     if (s && s.best > 0) {
       ctx.fillStyle = '#ffd94d'; ctx.font = '700 14.5px system-ui, sans-serif';
@@ -961,14 +1084,39 @@
     }
     againBtn = drawButton(W / 2 - 110, 306, 220, 54, 'NEXT SHIFT', '#7c5cff');
   }
+  function drawParticles() {
+    particles.forEach(function (p) {
+      ctx.globalAlpha = Math.max(0, 1 - p.t / p.life);
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+    rings.forEach(function (r) {
+      var f = r.t / r.life;
+      ctx.globalAlpha = Math.max(0, 0.55 * (1 - f));
+      ctx.strokeStyle = r.color; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(r.x, r.y, 12 + f * 46, 0, Math.PI * 2); ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
+  }
   function draw() {
     ctx.clearRect(0, 0, W, H);
-    if (state === 'menu') { drawMenu(); return; }
-    if (state === 'over') { drawOver(); return; }
-    drawRoom();
-    tables.forEach(drawTable);
-    drawHUD();
-    drawFloaters();
+    ctx.save();
+    if (shake > 0.1) ctx.translate((Math.random() * 2 - 1) * shake, (Math.random() * 2 - 1) * shake);
+    if (state === 'menu') { drawMenu(); }
+    else if (state === 'over') { drawOver(); }
+    else {
+      drawRoom();
+      tables.forEach(drawTable);
+      drawParticles();
+      drawHUD();
+      drawFloaters();
+    }
+    ctx.restore();
+    if (flash > 0.004) {
+      ctx.fillStyle = 'rgba(' + flashColor + ',' + Math.min(0.35, flash).toFixed(3) + ')';
+      ctx.fillRect(0, 0, W, H);
+    }
   }
 
   /* ============================== loop ============================== */
@@ -976,8 +1124,9 @@
   function frame(ts) {
     var dt = Math.min(0.05, (ts - lastTs) / 1000 || 0);
     lastTs = ts;
-    if (state === 'playing') update(dt);
+    if (state === 'playing' && !paused) update(dt);
     draw();
+    if (paused) drawPause();
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
@@ -991,6 +1140,8 @@
   }
   function inRect(x, y, r) { return r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
   function onTap(x, y) {
+    if (paused) { if (inRect(x, y, resumeBtn)) { AU.click(); setPaused(false); } return; }
+    if (state === 'playing' && inRect(x, y, pauseBtn)) { AU.click(); setPaused(true); return; }
     if (state === 'menu') { if (inRect(x, y, menuBtn)) { AU.click(); startGame(); } return; }
     if (state === 'over') { if (inRect(x, y, againBtn)) { AU.click(); startGame(); } return; }
     // pass slots
@@ -1010,6 +1161,9 @@
   canvas.addEventListener('pointermove', function (ev) { pointer = toGame(ev); });
   window.addEventListener('keydown', function (ev) {
     if (ev.code === 'Space') { ev.preventDefault(); if (state !== 'playing') startGame(); }
+    else if (ev.code === 'KeyP' || ev.code === 'Escape') {
+      if (state === 'playing') { ev.preventDefault(); togglePause(); }
+    }
   });
 
   /* ============================== test hooks ============================== */
@@ -1017,9 +1171,12 @@
     module.exports = {
       MENU: MENU,
       startGame: startGame, seatAt: seatAt, pickUp: pickUp, tapTable: tapTable, update: update,
+      togglePause: togglePause, setPaused: setPaused,
       state: function () {
         return { state: state, earnings: earnings, tablesServed: tablesServed, dishes: dishesDelivered,
-                 hearts: hearts, tables: tables, pass: pass.slice(), cooking: cooking.slice(), hand: hand, elapsed: elapsed };
+                 hearts: hearts, tables: tables, pass: pass.slice(), cooking: cooking.slice(), hand: hand, elapsed: elapsed,
+                 paused: paused, particles: particles.length, rings: rings.length,
+                 shake: shake, flash: flash, fxBursts: fxBursts };
       }
     };
   }
